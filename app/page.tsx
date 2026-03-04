@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { useGSAP } from "@gsap/react";
@@ -11,16 +11,11 @@ if (typeof window !== "undefined") {
 
 const FRAME_COUNT = 240;
 
-/**
- * Draws `img` into `canvas` replicating CSS `object-fit: contain; object-position: bottom center`.
- * The canvas coordinate space is always synced to its CSS display size (devicePixelRatio-aware).
- */
-function drawImageContain(canvas: HTMLCanvasElement, img: HTMLImageElement) {
+function drawFrame(canvas: HTMLCanvasElement, img: HTMLImageElement) {
   const dpr = window.devicePixelRatio || 1;
   const displayW = canvas.clientWidth;
   const displayH = canvas.clientHeight;
 
-  // Keep canvas pixel buffer in sync with its CSS size
   const bufW = Math.round(displayW * dpr);
   const bufH = Math.round(displayH * dpr);
   if (canvas.width !== bufW || canvas.height !== bufH) {
@@ -31,17 +26,32 @@ function drawImageContain(canvas: HTMLCanvasElement, img: HTMLImageElement) {
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) return;
 
-  // Scale to fit (contain)
-  const scale = Math.min(bufW / img.width, bufH / img.height);
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, bufW, bufH);
+
+  // ── Right zone: image lives in the right 58% ──
+  const rightRatio = 0.58;
+  const rightZoneW = bufW * rightRatio;
+  const rightZoneX = bufW - rightZoneW;
+
+  // Minimal padding
+  const padRight = rightZoneW * 0.03;
+  const padTop = bufH * 0.04;
+  const padBot = bufH * 0.01;
+
+  const availW = rightZoneW - padRight;
+  const availH = bufH - padTop - padBot;
+
+  // Contain-fit at full scale
+  const scale = Math.min(availW / img.width, availH / img.height) * 1.0;
   const drawW = img.width * scale;
   const drawH = img.height * scale;
 
-  // Center horizontally, anchor to bottom
-  const x = (bufW - drawW) / 2;
-  const y = bufH - drawH; // bottom-align
+  // Horizontally: nudge slightly right of center within zone
+  const x = rightZoneX + (rightZoneW - drawW) * 0.50;
+  // Vertically: center with a slight upward bias
+  const y = padTop + (availH - drawH) * 0.46;
 
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, bufW, bufH);
   ctx.drawImage(img, x, y, drawW, drawH);
 }
 
@@ -49,14 +59,12 @@ export default function LandingPage() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
+  const currentFrame = useRef(0);
 
   const [images, setImages] = useState<HTMLImageElement[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [progress, setProgress] = useState(0);
 
-  // ----------------------------
-  // 1) Preload all frames safely
-  // ----------------------------
   useEffect(() => {
     let mounted = true;
     let loadCount = 0;
@@ -73,7 +81,6 @@ export default function LandingPage() {
       const done = () => {
         loadCount++;
         if (!mounted) return;
-
         setProgress(Math.round((loadCount / FRAME_COUNT) * 100));
         if (loadCount === FRAME_COUNT) {
           setImages(loadedImages);
@@ -81,7 +88,6 @@ export default function LandingPage() {
         }
       };
 
-      // attach handlers BEFORE src
       img.onload = done;
       img.onerror = done;
       img.src = `/mic/ezgif-frame-${frameNo}.jpg`;
@@ -92,55 +98,52 @@ export default function LandingPage() {
     };
   }, []);
 
-  // ------------------------------------------
-  // 2) Navbar hide/show on scroll direction
-  // ------------------------------------------
   useEffect(() => {
     let lastY = window.scrollY;
     let ticking = false;
 
     const update = () => {
       const nav = navRef.current;
-      if (!nav) {
-        ticking = false;
-        return;
-      }
-
+      if (!nav) { ticking = false; return; }
       const y = window.scrollY;
-      const goingDown = y > lastY;
-
-      nav.style.transform = goingDown && y > 90 ? "translateY(-100%)" : "translateY(0)";
+      nav.style.transform =
+        y > lastY && y > 90 ? "translateY(-100%)" : "translateY(0)";
       lastY = y;
       ticking = false;
     };
 
     const onScroll = () => {
-      if (!ticking) {
-        ticking = true;
-        requestAnimationFrame(update);
-      }
+      if (!ticking) { ticking = true; requestAnimationFrame(update); }
     };
 
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  // ------------------------------------------
-  // Draw initial frame once loaded
-  // ------------------------------------------
-  useEffect(() => {
-    if (loaded && canvasRef.current && images.length > 0) {
-      drawImageContain(canvasRef.current, images[0]);
-    }
-  }, [loaded, images]);
+  const redraw = useCallback(
+    (frameIndex?: number) => {
+      if (!canvasRef.current || images.length === 0) return;
+      const idx = frameIndex ?? currentFrame.current;
+      const img = images[Math.max(0, Math.min(FRAME_COUNT - 1, idx))];
+      if (img) drawFrame(canvasRef.current, img);
+    },
+    [images]
+  );
 
-  // ------------------------------------------
-  // 3) Next Image + ScrollTrigger timeline
-  // ------------------------------------------
+  useEffect(() => {
+    if (loaded) redraw(0);
+  }, [loaded, redraw]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const onResize = () => redraw();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [loaded, redraw]);
+
   useGSAP(
     () => {
       if (!loaded || images.length === 0) return;
-
       const container = containerRef.current;
       if (!container) return;
 
@@ -152,55 +155,40 @@ export default function LandingPage() {
           trigger: container,
           start: "top top",
           end: "+=380%",
-          scrub: 1, // Increased smoothing slightly for a more premium feel, avoids visual micro-stutters
+          scrub: 1,
           pin: true,
           anticipatePin: 1,
           invalidateOnRefresh: true,
         },
       });
 
-      // Better sync points
       tl.addLabel("start", 0);
       tl.addLabel("swap", 0.52);
       tl.addLabel("end", 1);
 
-      // Frame progression across whole timeline
       tl.to(
         frameObj,
         {
           frame: FRAME_COUNT - 1,
           onUpdate: () => {
-            if (canvasRef.current && images.length > 0) {
-              const frameIndex = Math.max(0, Math.min(FRAME_COUNT - 1, Math.round(frameObj.frame)));
-              const img = images[frameIndex];
-              if (img) drawImageContain(canvasRef.current, img);
-            }
+            const idx = Math.round(frameObj.frame);
+            currentFrame.current = idx;
+            redraw(idx);
           },
         },
         "start"
       );
 
-      // Text transitions synced around mid-progress
       tl.to(
         ".headline-1",
-        {
-          autoAlpha: 0,
-          y: -36,
-          duration: 0.18,
-          ease: "power2.inOut",
-        },
+        { autoAlpha: 0, y: -36, duration: 0.18, ease: "power2.inOut" },
         "swap-=0.08"
       );
 
       tl.fromTo(
         ".headline-2",
         { autoAlpha: 0, y: 34 },
-        {
-          autoAlpha: 1,
-          y: 0,
-          duration: 0.22,
-          ease: "power2.out",
-        },
+        { autoAlpha: 1, y: 0, duration: 0.22, ease: "power2.out" },
         "swap"
       );
 
@@ -209,12 +197,12 @@ export default function LandingPage() {
         tl.kill();
       };
     },
-    { dependencies: [loaded, images], scope: containerRef }
+    { dependencies: [loaded, images, redraw], scope: containerRef }
   );
 
   return (
     <main className="bg-black text-white overflow-x-hidden">
-      {/* Navbar */}
+      {/* ── Navbar ── */}
       <nav
         ref={navRef}
         className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-6 md:px-10 py-4 md:py-5 backdrop-blur-xl bg-black/55 border-b border-white/10 transition-transform duration-300 ease-in-out"
@@ -230,31 +218,18 @@ export default function LandingPage() {
         </a>
 
         <div className="hidden md:flex items-center gap-9 text-base font-medium text-white/85">
-          <a href="#features" className="hover:text-white transition-colors">
-            Features
-          </a>
-          <a href="#specs" className="hover:text-white transition-colors">
-            Specs
-          </a>
-          <a href="#reviews" className="hover:text-white transition-colors">
-            Reviews
-          </a>
+          <a href="#features" className="hover:text-white transition-colors">Features</a>
+          <a href="#specs" className="hover:text-white transition-colors">Specs</a>
+          <a href="#reviews" className="hover:text-white transition-colors">Reviews</a>
         </div>
 
-        <button
-          className="bg-white text-black px-5 md:px-6 py-2.5 rounded-full text-sm md:text-[15px] font-bold shadow-[0_0_20px_rgba(255,255,255,0.15)] hover:shadow-[0_0_30px_rgba(255,255,255,0.35)] hover:scale-105 active:scale-95 transition-all duration-300"
-          aria-label="Buy GM7 Pro now"
-        >
+        <button className="bg-white text-black px-5 md:px-6 py-2.5 rounded-full text-sm md:text-[15px] font-bold shadow-[0_0_20px_rgba(255,255,255,0.15)] hover:shadow-[0_0_30px_rgba(255,255,255,0.35)] hover:scale-105 active:scale-95 transition-all duration-300">
           Buy Now
         </button>
       </nav>
 
-      {/* Pinned Scene */}
-      <div
-        ref={containerRef}
-        className="relative h-screen w-full bg-black overflow-hidden"
-      >
-        {/* Loading */}
+      {/* ── Pinned Scene ── */}
+      <div ref={containerRef} className="relative h-screen w-full bg-black">
         {!loaded && (
           <div className="absolute inset-0 z-40 flex items-center justify-center bg-black">
             <div className="flex flex-col items-center">
@@ -266,39 +241,34 @@ export default function LandingPage() {
           </div>
         )}
 
-        {/* Canvas Container */}
-        <div className="absolute inset-0 z-10 pointer-events-none flex flex-col md:flex-row justify-end text-right">
-          <div className="relative w-full h-full md:w-[58%] pt-[86px] pb-[18px] md:pt-[92px] md:pb-[22px] px-4 md:px-[18px]">
-            <canvas
-              ref={canvasRef}
-              className="w-full h-full brightness-105 contrast-105"
-              style={{ display: "block" }}
-            />
-          </div>
-        </div>
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 z-10 h-full w-full block"
+        />
 
-        {/* Text overlays */}
+        {/* ── Text Overlays ── */}
         <div className="pointer-events-none absolute inset-0 z-20">
-          <section className="headline-1 absolute top-0 left-6 md:left-14 lg:left-20 flex h-full w-[86%] md:w-[40%] lg:w-[38%] flex-col justify-center">
-            <h1 className="bg-gradient-to-b from-white to-white/70 bg-clip-text text-5xl font-black leading-[1.03] tracking-tighter text-transparent md:text-7xl lg:text-8xl">
+          {/* Headline 1 */}
+          <section className="headline-1 absolute top-0 left-6 md:left-14 lg:left-20 flex h-full w-[90%] md:w-[44%] lg:w-[42%] flex-col justify-center">
+            <h1 className="bg-gradient-to-b from-white to-white/70 bg-clip-text text-5xl font-black leading-[1.03] tracking-tighter text-transparent md:text-7xl lg:text-8xl drop-shadow-[0_4px_24px_rgba(0,0,0,0.9)]">
               Sound,
               <br />
               Perfected.
             </h1>
 
-            <p className="mt-5 max-w-md text-base font-normal leading-relaxed text-white/78 md:text-lg">
+            <p className="mt-5 max-w-md text-base font-normal leading-relaxed text-white/75 md:text-lg drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
               Broadcast-grade clarity with ultra-low self-noise and rich vocal
               depth—built for creators who need every word to land.
             </p>
 
             <div className="mt-5 flex flex-wrap gap-2 text-xs text-white/85 md:text-sm">
-              <span className="rounded-full border border-white/20 bg-white/5 px-3 py-1.5">
+              <span className="rounded-full border border-white/15 bg-black/60 backdrop-blur-sm px-3 py-1.5">
                 4.9/5 from 2,300+ creators
               </span>
-              <span className="rounded-full border border-white/20 bg-white/5 px-3 py-1.5">
+              <span className="rounded-full border border-white/15 bg-black/60 backdrop-blur-sm px-3 py-1.5">
                 Self-noise: 7 dBA
               </span>
-              <span className="rounded-full border border-white/20 bg-white/5 px-3 py-1.5">
+              <span className="rounded-full border border-white/15 bg-black/60 backdrop-blur-sm px-3 py-1.5">
                 From 299 USD
               </span>
             </div>
@@ -307,20 +277,21 @@ export default function LandingPage() {
               <button className="rounded-full bg-white px-7 py-3 text-sm font-bold text-black transition hover:scale-[1.03] active:scale-95 md:text-[15px]">
                 Buy GM7 Pro
               </button>
-              <button className="rounded-full border border-white/25 bg-white/10 px-6 py-3 text-sm font-semibold text-white transition hover:bg-white hover:text-black md:text-[15px]">
+              <button className="rounded-full border border-white/25 bg-white/10 backdrop-blur-sm px-6 py-3 text-sm font-semibold text-white transition hover:bg-white hover:text-black md:text-[15px]">
                 Watch Demo
               </button>
             </div>
           </section>
 
-          <section className="headline-2 absolute top-0 left-6 md:left-14 lg:left-20 flex h-full w-[86%] md:w-[40%] lg:w-[38%] flex-col justify-center opacity-0">
-            <h2 className="mb-5 text-4xl font-extrabold leading-[1.08] tracking-tight text-white md:text-5xl lg:text-6xl">
+          {/* Headline 2 */}
+          <section className="headline-2 absolute top-0 left-6 md:left-14 lg:left-20 flex h-full w-[90%] md:w-[44%] lg:w-[42%] flex-col justify-center opacity-0">
+            <h2 className="mb-5 text-4xl font-extrabold leading-[1.08] tracking-tight text-white md:text-5xl lg:text-6xl drop-shadow-[0_4px_24px_rgba(0,0,0,0.9)]">
               The Anatomy of
               <br />
               Pure Audio.
             </h2>
 
-            <p className="mb-8 max-w-md text-base font-normal leading-relaxed text-white/78 md:text-lg">
+            <p className="mb-8 max-w-md text-base font-normal leading-relaxed text-white/75 md:text-lg drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
               Premium capsule, tuned internal suspension, and precision magnetic
               architecture—engineered for detail, warmth, and consistent
               studio-quality capture.
