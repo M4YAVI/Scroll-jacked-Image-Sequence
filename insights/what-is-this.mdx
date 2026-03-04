@@ -1,0 +1,48 @@
+# Fixing the 'Cannot access `frameObj` before initialization' ReferenceError
+
+## What is this error?
+This is a standard JavaScript `ReferenceError` that occurs when code attempts to access a variable declared with `let` or `const` before it has been initialized. Unlike `var` declarations which are hoisted and initialized with `undefined`, `let` and `const` declarations remain uninitialized until their lexical binding is evaluated. The period between entering scope and being initialized (where they cannot be accessed) is known as the "Temporal Dead Zone" (TDZ).
+
+## How did we fix it?
+In our `useGSAP` hook within `app/page.tsx`, we were defining `resizeCanvas()` and calling it immediately to set our initial canvas sizing. Internally, `resizeCanvas` called `renderFrame(frameObj.frame)`. 
+
+However, `const frameObj = { frame: 0 };` was defined *after* the initial `resizeCanvas()` call.
+
+### Before:
+```typescript
+const resizeCanvas = () => {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+  // ❌ ReferenceError: Cannot access 'frameObj' before initialization
+  renderFrame(frameObj.frame);
+};
+
+// Subscribed to resize event
+window.addEventListener("resize", resizeCanvas);
+
+// Initial call triggers the error!
+resizeCanvas(); 
+
+// ❌ Initialized too late!
+const frameObj = { frame: 0 }; 
+```
+
+### After:
+```typescript
+// ✅ Initialized first!
+const frameObj = { frame: 0 }; 
+
+const resizeCanvas = () => {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+  // ✅ Safely accesses frameObj.frame
+  renderFrame(frameObj.frame); 
+};
+
+window.addEventListener("resize", resizeCanvas);
+
+// Initial call succeeds
+resizeCanvas(); 
+```
+
+By simply moving the declaration of `frameObj` *above* the function definition and the initial invocation of `resizeCanvas()`, the variable is properly initialized and leaves the Temporal Dead Zone before it is accessed. This resolves the `ReferenceError` completely while retaining all functionality.
